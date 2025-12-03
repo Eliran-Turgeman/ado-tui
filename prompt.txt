@@ -1,0 +1,233 @@
+You are an expert Golang developer and TUI designer.
+
+**Goal**
+
+Build a command-line TUI application in Go that integrates with Azure DevOps and lets me:
+
+1. View all my work items
+2. Modify work item statuses (e.g., move between states like New / Active / Resolved / Closed)
+3. Move work items between sprints (iterations)
+4. Create new work items and easily link them together (e.g., quickly create a PBI with a related Task)
+
+Focus on clean code structure, good UX inside the terminal, and maintainability.
+
+---
+
+## Tech & Architecture Requirements
+
+- Language: Go (latest stable version)
+- TUI library: Prefer `github.com/rivo/tview` (+ `tcell`), unless you have a strong reason to pick another mature Go TUI library.
+- Azure DevOps:
+  - Use the official Azure DevOps REST APIs (Work Items, Work Item Queries, Iterations).
+  - Authenticate using a Personal Access Token (PAT).
+  - The PAT, organization URL, and default project name should be read from a simple config file and/or environment variables.
+    - Example env vars:
+      - `AZDO_ORG_URL` (e.g. `https://dev.azure.com/myorg`)
+      - `AZDO_PROJECT` (e.g. `MyProject`)
+      - `AZDO_PAT` (Personal Access Token)
+- Structure:
+  - Use a modular, layered design:
+    - `internal/azdo` – API client, models, DTOs, and methods for Azure DevOps.
+    - `internal/ui` – all TUI-related code.
+    - `cmd/azdo-tui/main.go` – CLI entrypoint that wires config + client + UI.
+  - Avoid putting all code in `main.go`. Split into packages and files logically.
+
+- General:
+  - Use Go modules.
+  - Clearly separate concerns:
+    - Network/API layer (pure functions/methods)
+    - Domain models
+    - UI + state management
+
+---
+
+## Configuration
+
+Implement a simple configuration mechanism:
+
+- Read configuration in this order of precedence:
+  1. Environment variables
+  2. Optional config file `~/.azdo-tui.json` (or similar)
+- Config structure can include:
+  - `organization_url` (string)
+  - `project` (string)
+  - `pat` (string)
+- If mandatory configuration is missing, show a clear error message & exit.
+
+---
+
+## Azure DevOps API Client
+
+Create a small, typed API client:
+
+- Use Go’s `net/http` with the PAT in the Authorization header (Basic token).
+- Implement helper methods like:
+  - `ListWorkItemsByWiql(query string) ([]WorkItem, error)`
+  - `GetWorkItem(id int) (WorkItem, error)`
+  - `UpdateWorkItemFields(id int, fields map[string]interface{}) (WorkItem, error)`
+  - `CreateWorkItem(workItemType string, fields map[string]interface{}) (WorkItem, error)`
+  - `ListIterations() ([]Iteration, error)`
+  - `MoveWorkItemToIteration(id int, iterationPath string) (WorkItem, error)`
+- Define Go structs for:
+  - `WorkItem` (ID, Title, State, AssignedTo, IterationPath, WorkItemType, etc.)
+  - `Iteration` (id, name, path, isCurrent, dates)
+- Handle:
+  - Pagination if needed
+  - Basic error handling (non-2xx responses, network errors)
+  - JSON serialization/deserialization
+
+Keep this client focused and reusable.
+
+---
+
+## TUI UX Requirements
+
+Design a TUI that is keyboard-driven and efficient to use. Aim for something like a split-view interface.
+
+### Main Layout
+
+Create a main screen with:
+
+1. **Left pane** – a list/table of work items
+   - Display basic columns: ID, Type, Title, State, Iteration.
+   - Allow scrolling through the list.
+   - Support filtering:
+     - By state (e.g., All, New, Active, Resolved, Closed)
+     - By iteration (sprint)
+   - Provide a small filter bar at the top or bottom for the current filter context.
+
+2. **Right pane** – details of the selected work item
+   - Shows fields like:
+     - ID
+     - Title
+     - Description
+     - State
+     - Type (e.g., Product Backlog Item, Task, Bug)
+     - Assigned To
+     - Iteration Path
+     - Links / related work items (list of IDs and types)
+   - Support scrolling if the description or details are long.
+
+3. **Bottom bar / status bar**
+   - Show key shortcuts (e.g., `N: New Work Item | E: Edit | M: Move Sprint | L: Link | Q: Quit`)
+   - Show brief status messages (e.g., “Saving…”, “Error updating status”, etc.)
+
+### Keyboard Shortcuts (suggested)
+
+Implement at least the following keys (you may add more if helpful):
+
+- Global:
+  - `q` – Quit the application
+  - `r` – Refresh the current list of work items
+- Navigation:
+  - Arrow keys / `j` / `k` – Move selection up/down in the work items list
+  - `Tab` – Switch focus between panes (list vs. details vs. dialogs)
+- Work item actions:
+  - `Enter` – Show details of selected work item (details pane should update automatically, but `Enter` can refocus it)
+  - `e` – Edit selected work item’s fields (begin edit mode)
+  - `s` – Change status (state) of the selected work item (opens a dialog with available states)
+  - `m` – Move selected work item to a different sprint / iteration (opens a dialog with a list of iterations)
+  - `n` – Create a new work item (opens a dialog for type + title + description + parent/linked item if applicable)
+  - `l` – Link work items (opens a dialog to link the current work item to another by ID or by selecting from a list)
+- Filtering:
+  - `/` – Open a filter prompt (e.g., filter by text in title)
+  - `f` – Open a dialog to filter by state or iteration
+
+Make sure the TUI is responsive: when an action is performed, reflect changes in the list and details pane without restarting the program.
+
+---
+
+## Feature Details
+
+### 1. View All Work Items
+
+- On startup:
+  - Fetch a reasonable set of work items for the configured project.
+  - You can use a WIQL query to fetch “all active” or “recent” work items (for example, last N days or a specific backlog path).
+- Display them in the left pane.
+- Make sure IDs and Titles are clearly visible, with minimal truncation.
+- Allow a simple text search/filter over titles so it’s usable on big boards.
+
+### 2. Modify Work Item Statuses
+
+- From the selected work item:
+  - Pressing `s` should open a modal dialog with a list of valid states for that work item type (you can start with a simple hardcoded list per type if needed, or fetch metadata if you know the API).
+  - The user chooses a new state with arrow keys + Enter.
+  - The app updates the work item via the API and refreshes the UI if successful.
+- Show errors in a small modal or status bar if the update fails.
+
+### 3. Move Work Items Between Sprints (Iterations)
+
+- Maintain a cached list of iterations (sprints) from Azure DevOps:
+  - Fetch them from the Azure DevOps Iterations API.
+  - Include current and future iterations at minimum.
+- When the user presses `m` on a selected work item:
+  - Open a modal with a list of iterations.
+  - Allow the user to pick a new iteration (via arrow keys + Enter).
+  - Update the work item’s `System.IterationPath` to the selected iteration.
+  - Refresh the work item list and details pane.
+
+### 4. Create and Link Work Items
+
+- Pressing `n` should open a modal dialog to create a new work item:
+  - Fields to include:
+    - Type (e.g., PBI, Task, Bug) – selectable from a small list
+    - Title (required)
+    - Description (multiline, if feasible)
+    - Optional: parent or related work item ID to link to.
+  - Once submitted, the app should:
+    - Create the work item via POST to the Work Items API.
+    - If a parent/related ID was provided, create a link (e.g., `System.LinkTypes.Hierarchy-Reverse` for child tasks).
+- Linking convenience:
+  - Add a shortcut `l` on an existing work item to:
+    - Open a dialog where the user can:
+      - Enter the ID of another work item to link.
+      - Choose link type (Parent/Child/Related).
+    - Execute the link creation via the API.
+- **Special UX: “Create PBI + Task fast”**
+  - Optionally, add a shortcut (e.g., `p`) that:
+    - Prompts for a PBI title + description.
+    - Prompts for one or more task titles.
+    - Creates the PBI and then creates all tasks linked to that PBI as children.
+  - This flow should be as few keystrokes as possible.
+
+---
+
+## Error Handling & UX
+
+- Display any API or network error as a non-crashing modal dialog or status bar message.
+- Don’t crash the TUI on common issues (e.g., network timeouts, invalid PAT).
+- Allow the user to retry operations after fixing config/env vars (you may force restart for major config changes if simpler).
+
+---
+
+## Code Quality
+
+- Use idiomatic Go:
+  - Clear naming.
+  - Small, focused functions.
+  - Avoid global state where possible; pass state via structs.
+- Separate:
+  - Azure DevOps client logic from UI logic.
+  - Data models from rendering code.
+- Add comments to key functions and types explaining their purpose.
+- Optional but nice:
+  - Include a few unit tests for the Azure DevOps client (e.g., using httptest with mocked responses).
+
+---
+
+## Deliverables
+
+1. A working Go module with:
+   - `go.mod`
+   - `cmd/azdo-tui/main.go`
+   - `internal/azdo/...` for API client & models
+   - `internal/ui/...` for TUI screens, state, and event handling
+2. Instructions in a `README.md`:
+   - How to set environment variables / config file.
+   - How to build: `go build ./cmd/azdo-tui`
+   - How to run: `./azdo-tui`
+   - Basic keybindings overview.
+
+Write all the code needed to compile and run this TUI with stubbed or simplified logic where necessary, but keep the actual Azure DevOps calls as real as possible (use the REST API endpoints). If something is complex (like dynamically fetching metadata for valid states), start with a minimal hard-coded mapping and comment where the full implementation would go.
+
